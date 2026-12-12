@@ -46,6 +46,8 @@ export interface TTSAudioBufferSourceNode {
 
 export interface TTSAudioGainNode {
   readonly gain: {
+    readonly value: number;
+    cancelScheduledValues(time: number): unknown;
     setValueAtTime(value: number, time: number): unknown;
     linearRampToValueAtTime(value: number, time: number): unknown;
   };
@@ -459,10 +461,14 @@ export class WebAudioPlayer implements TTSAudioPlayer {
     const now = ctx.currentTime;
     for (const { output } of session.chunks) {
       if (!output) continue;
-      output.gain.setValueAtTime(1, now);
-      output.gain.linearRampToValueAtTime(0, now + FADE_SEC);
-      output.source.onended = null;
-      output.source.stop(now + FADE_SEC);
+      const { source, gain } = output;
+      // From where it is: another fade may still be running.
+      const level = gain.value;
+      gain.cancelScheduledValues(now);
+      gain.setValueAtTime(level, now);
+      gain.linearRampToValueAtTime(0, now + FADE_SEC);
+      source.onended = null;
+      source.stop(now + FADE_SEC);
     }
   }
 

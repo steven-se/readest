@@ -524,6 +524,22 @@ describe('WebAudioPlayer fades', () => {
     expect(ctx.state).toBe('suspended');
   });
 
+  test('a Pause during the fade-in fades out from there', async () => {
+    const { ctx, player } = await playing();
+    await pause(ctx, player);
+    await player.resumeContext();
+    ctx.currentTime += SAFETY + FADE / 2;
+    const now = ctx.currentTime;
+    const { gain } = ctx.gains[2]!;
+    gain.value = 0.5;
+    void player.pauseContext();
+    expect(ctx.gains[2]!.changes.slice(-2)).toEqual([
+      [0.5, now],
+      [0, now + FADE],
+    ]);
+    expect(ctx.gains[2]!.changes).toHaveLength(4);
+  });
+
   test('a skip fades the speech out, and the next session starts at full volume', async () => {
     const { ctx, player } = await playing();
     const now = ctx.currentTime;

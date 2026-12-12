@@ -63,6 +63,10 @@ export class FakeGainNode implements TTSAudioGainNode {
   // [value, time] of each scheduled change, in call order.
   changes: Array<[number, number]> = [];
   gain = {
+    value: 1,
+    cancelScheduledValues: (time: number) => {
+      this.changes = this.changes.filter(([, at]) => at < time);
+    },
     setValueAtTime: (value: number, time: number) => this.changes.push([value, time]),
     linearRampToValueAtTime: (value: number, time: number) => this.changes.push([value, time]),
   };
