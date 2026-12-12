@@ -662,8 +662,7 @@ export class BufferedTTSClient implements TTSClient {
       // holds the previous chunk's boundaries.
       if (pos && pos.chunkIndex === chunkIndex) {
         const index = findBoundaryIndexAtTime(meta.boundaries, pos.mediaTimeSec);
-        // Never back: the player's clock can dip for a moment on Play.
-        if (index > lastIndex) {
+        if (index !== lastIndex && index >= 0) {
           lastIndex = index;
           controller.dispatchSpeakWord(index);
         }

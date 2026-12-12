@@ -94,7 +94,7 @@ interface ScheduledChunk {
   index: number;
   buffer: TTSAudioBuffer;
   // Null when scheduled while paused: it starts on Play.
-  source: TTSAudioBufferSourceNode | null;
+  output: { source: TTSAudioBufferSourceNode; gain: TTSAudioGainNode['gain'] } | null;
   startTime: number;
   duration: number;
   timing: ChunkTiming;
@@ -108,6 +108,8 @@ interface PlayerSession {
   nextStartTime: number;
   // Audio-clock time of the user's pause, or null while playing.
   pausedAt: number | null;
+  // Audio-clock time of the latest sound reported as heard.
+  heardAt: number;
   ended: boolean;
   endedEmitted: boolean;
   waiters: Array<(ready: boolean) => void>;
@@ -226,7 +228,6 @@ export class WebAudioPlayer implements TTSAudioPlayer {
   #createContext: () => TTSAudioContext;
   #usesSharedContext: boolean;
   #ctx: TTSAudioContext | null = null;
-  #output: TTSAudioGainNode | null = null;
   #generation = 0;
   #session: PlayerSession | null = null;
   #userPaused = false;
@@ -243,8 +244,6 @@ export class WebAudioPlayer implements TTSAudioPlayer {
   async ensureContext(): Promise<TTSAudioContext> {
     if (!this.#ctx) {
       this.#ctx = this.#createContext();
-      this.#output = this.#ctx.createGain();
-      this.#output.connect(this.#ctx.destination);
       this.#ctx.onstatechange = () => this.#handleStateChange();
     }
     if (this.#ctx.state !== 'running' && !this.#userPaused) {
@@ -287,6 +286,7 @@ export class WebAudioPlayer implements TTSAudioPlayer {
       chunks: [],
       nextStartTime: carryOver > 0 ? carryOver + Math.max(0, opts?.startAfterPreviousSec ?? 0) : 0,
       pausedAt: null,
+      heardAt: 0,
       ended: false,
       endedEmitted: false,
       waiters: [],
@@ -307,7 +307,7 @@ export class WebAudioPlayer implements TTSAudioPlayer {
     const chunk: ScheduledChunk = {
       index: session.chunks.length,
       buffer,
-      source: null,
+      output: null,
       startTime: start,
       duration: buffer.duration,
       timing,
@@ -407,7 +407,10 @@ export class WebAudioPlayer implements TTSAudioPlayer {
     if (!first) return null;
     // What the speakers play now: the clock runs ahead of them by the output
     // latency, which would light each word before it is heard.
-    const t = (session.pausedAt ?? ctx.currentTime) - (ctx.outputLatency ?? 0);
+    // Never back: outputLatency reads too low for a moment on Play.
+    const heardNow = (session.pausedAt ?? ctx.currentTime) - (ctx.outputLatency ?? 0);
+    const t = Math.max(session.heardAt, heardNow);
+    session.heardAt = t;
     let active = first;
     for (const chunk of session.chunks) {
       if (chunk.startTime <= t) active = chunk;
@@ -432,26 +435,34 @@ export class WebAudioPlayer implements TTSAudioPlayer {
     this.#ctx = null;
   }
 
+  // Each chunk fades on its own gain node: a shared one can stay at 0, since the
+  // browser skips a gain change that comes due while nothing plays through it.
   #startChunk(ctx: TTSAudioContext, session: PlayerSession, chunk: ScheduledChunk, offset = 0) {
+    const start = chunk.startTime + offset;
     const source = ctx.createBufferSource();
+    const gainNode = ctx.createGain();
+    const { gain } = gainNode;
     source.buffer = chunk.buffer;
-    source.connect(this.#output);
+    source.connect(gainNode);
+    gainNode.connect(ctx.destination);
     source.onended = () => this.#handleChunkEnded(session, chunk);
-    source.start(chunk.startTime + offset, offset);
-    chunk.source = source;
+    if (offset > 0) {
+      gain.setValueAtTime(0, ctx.currentTime);
+      gain.setValueAtTime(0, start);
+      gain.linearRampToValueAtTime(1, start + FADE_SEC);
+    }
+    source.start(start, offset);
+    chunk.output = { source, gain };
   }
 
   #fadeOut(ctx: TTSAudioContext, session: PlayerSession): void {
-    const gain = this.#output!.gain;
     const now = ctx.currentTime;
-    gain.setValueAtTime(1, now);
-    gain.linearRampToValueAtTime(0, now + FADE_SEC);
-    // Back up for the next session, which starts no sooner.
-    gain.setValueAtTime(1, now + SCHEDULE_SAFETY_SEC);
-    for (const { source } of session.chunks) {
-      if (!source) continue;
-      source.onended = null;
-      source.stop(now + FADE_SEC);
+    for (const { output } of session.chunks) {
+      if (!output) continue;
+      output.gain.setValueAtTime(1, now);
+      output.gain.linearRampToValueAtTime(0, now + FADE_SEC);
+      output.source.onended = null;
+      output.source.stop(now + FADE_SEC);
     }
   }
 
@@ -461,17 +472,13 @@ export class WebAudioPlayer implements TTSAudioPlayer {
     const { pausedAt } = session;
     if (pausedAt === null) return;
     session.pausedAt = null;
-    const now = ctx.currentTime;
-    const start = now + SCHEDULE_SAFETY_SEC;
-    const gain = this.#output!.gain;
-    gain.setValueAtTime(0, now);
-    gain.setValueAtTime(0, start);
-    gain.linearRampToValueAtTime(1, start + FADE_SEC);
-    session.nextStartTime += start - pausedAt;
+    const pausedFor = ctx.currentTime + SCHEDULE_SAFETY_SEC - pausedAt;
+    session.nextStartTime += pausedFor;
+    session.heardAt += pausedFor;
     for (const chunk of session.chunks) {
       if (chunk.ended) continue;
       const played = Math.max(0, pausedAt - chunk.startTime);
-      chunk.startTime += start - pausedAt;
+      chunk.startTime += pausedFor;
       this.#startChunk(ctx, session, chunk, played);
     }
   }

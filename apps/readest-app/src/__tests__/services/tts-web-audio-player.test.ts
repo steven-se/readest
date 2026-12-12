@@ -437,7 +437,7 @@ describe('WebAudioPlayer fades', () => {
     const { ctx, player } = await playing();
     const now = ctx.currentTime;
     const paused = player.pauseContext();
-    expect(ctx.gains[0]?.changes.slice(0, 2)).toEqual([
+    expect(ctx.gains[0]?.changes).toEqual([
       [1, now],
       [0, now + FADE],
     ]);
@@ -457,7 +457,7 @@ describe('WebAudioPlayer fades', () => {
     const [first, second] = ctx.sources.slice(2);
     expect(first?.startedAt).toBeCloseTo(start, 5);
     expect(first!.offset).toBeCloseTo(1, 5);
-    expect(ctx.gains[0]!.changes.slice(-3)).toEqual([
+    expect(ctx.gains[2]?.changes).toEqual([
       [0, ctx.currentTime],
       [0, start],
       [1, start + FADE],
@@ -465,6 +465,7 @@ describe('WebAudioPlayer fades', () => {
     // The next sentence keeps its distance, from its start.
     expect(second!.startedAt! - first!.endTime).toBeCloseTo(0.5, 5);
     expect(second!.offset).toBe(0);
+    expect(ctx.gains[3]!.changes).toEqual([]);
     await ctx.advanceTo(first!.endTime);
     expect(events.at(-1)).toEqual({ type: 'chunk-start', chunkIndex: 1 });
   });
@@ -474,8 +475,11 @@ describe('WebAudioPlayer fades', () => {
     await pause(ctx, player);
     expect(player.getPlaybackPosition(gen)?.mediaTimeSec).toBeCloseTo(1, 5);
     await player.resumeContext();
+    // Nor does it step back on Play, when the latency is known again.
+    ctx.outputLatency = 0.05;
+    expect(player.getPlaybackPosition(gen)?.mediaTimeSec).toBeCloseTo(1, 5);
     await ctx.advanceTo(ctx.currentTime + SAFETY + 0.5);
-    expect(player.getPlaybackPosition(gen)?.mediaTimeSec).toBeCloseTo(1.5, 5);
+    expect(player.getPlaybackPosition(gen)?.mediaTimeSec).toBeCloseTo(1.45, 5);
   });
 
   test('a sentence that arrives while paused waits for Play, and the next follows it', async () => {
@@ -520,7 +524,7 @@ describe('WebAudioPlayer fades', () => {
     expect(ctx.state).toBe('suspended');
   });
 
-  test('a skip fades the speech out before the next session starts', async () => {
+  test('a skip fades the speech out, and the next session starts at full volume', async () => {
     const { ctx, player } = await playing();
     const now = ctx.currentTime;
     const next = player.startSession(() => {});
@@ -528,10 +532,11 @@ describe('WebAudioPlayer fades', () => {
     expect(ctx.gains[0]?.changes).toEqual([
       [1, now],
       [0, now + FADE],
-      [1, now + SAFETY],
     ]);
     expect(ctx.sources[0]!.stoppedAt).toBeCloseTo(now + FADE, 5);
     expect(ctx.sources[2]!.startedAt).toBeCloseTo(now + SAFETY, 5);
+    // On a gain of its own: the faded one can stay silent.
+    expect(ctx.gains[2]!.changes).toEqual([]);
   });
 });
 
