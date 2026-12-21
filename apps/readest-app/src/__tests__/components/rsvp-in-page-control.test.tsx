@@ -26,11 +26,12 @@ const h = vi.hoisted(() => ({
   pause: vi.fn(),
   goTo: vi.fn(),
   togglePlayPause: vi.fn(),
+  stop: vi.fn(),
   startFromCurrentPosition: vi.fn(),
   contents: [] as { index: number; doc: Document }[],
   sectionFractions: [] as number[],
   state: { active: false, playing: false, words: [] as unknown[], currentIndex: 0 },
-  emit: (_type: string) => {},
+  emit: (_type: string, _detail?: unknown) => {},
 }));
 
 vi.mock('@/app/reader/components/rsvp/RSVPOverlay', () => ({
@@ -77,8 +78,9 @@ const view = {
   },
   addEventListener: vi.fn(),
   removeEventListener: vi.fn(),
-  getCFI: vi.fn(() => null),
+  getCFI: vi.fn((): string | null => null),
   getSectionFractions: () => h.sectionFractions,
+  goTo: vi.fn(),
   addAnnotation: vi.fn(),
   resolveCFI: vi.fn(),
 };
@@ -115,8 +117,8 @@ vi.mock('@/services/rsvp', () => ({
   // eslint-disable-next-line prefer-arrow-callback
   RSVPController: vi.fn(function RSVPControllerMock() {
     const listeners = new Map<string, EventListener[]>();
-    h.emit = (type) =>
-      (listeners.get(type) ?? []).forEach((l) => l(new CustomEvent(type, { detail: h.state })));
+    h.emit = (type, detail = h.state) =>
+      (listeners.get(type) ?? []).forEach((l) => l(new CustomEvent(type, { detail })));
     return {
       seedPosition: vi.fn(),
       setPrimaryLanguage: vi.fn(),
@@ -129,7 +131,7 @@ vi.mock('@/services/rsvp', () => ({
       }),
       startFromCurrentPosition: h.startFromCurrentPosition,
       togglePlayPause: h.togglePlayPause,
-      stop: vi.fn(),
+      stop: h.stop,
       pause: h.pause,
       setExternallyDriven: vi.fn(),
       stopEstimator: vi.fn(),
@@ -228,6 +230,37 @@ describe('RSVPControl in the page (#8182)', () => {
     expect(h.overlay).not.toBeNull();
     act(() => h.overlay!.onShowInPage!());
     expect(h.inPage!.onShowOverlay).toBeTypeOf('function');
+  });
+
+  test.each([
+    ['a plain line', 'It ended. The river ran fast. Then'],
+    [
+      'a PDF line with a wrapper per word',
+      ['It ', 'ended. ', 'The ', 'river ', 'ran ', 'fast. ', 'Then']
+        .map((word) => `<foliate-word cfi-skip>${word}</foliate-word>`)
+        .join(''),
+    ],
+  ])('leaving underlines the sentence of the last word in %s', async (_name, line) => {
+    const page = document.body.appendChild(document.createElement('div'));
+    page.innerHTML = `<span>${line}</span>`;
+    h.contents = [{ index: 3, doc: document }];
+    const walker = document.createTreeWalker(page, NodeFilter.SHOW_TEXT);
+    let text = walker.nextNode() as Text;
+    while (!text.data.includes('river')) text = walker.nextNode() as Text;
+    const range = document.createRange();
+    range.setStart(text, text.data.indexOf('river'));
+    range.setEnd(text, text.data.indexOf('river') + 'river'.length);
+    view.getCFI.mockReturnValueOnce('epubcfi(/6/8!/4/2)');
+    h.stop.mockImplementationOnce(() =>
+      h.emit('rsvp-stop', { cfi: 'epubcfi(/6/8!/4/2)', docIndex: 3, text: 'river', range }),
+    );
+
+    await start();
+    act(() => h.overlay!.onClose!());
+    page.remove();
+    expect(view.addAnnotation).toHaveBeenCalledWith(
+      expect.objectContaining({ text: 'The river ran fast.' }),
+    );
   });
 
   test('a PDF without text says so instead of starting', async () => {
