@@ -2913,8 +2913,9 @@ export class TTSController extends EventTarget {
               // only the place in the text moves on. The audio can mark its start
               // before the timer.
               this.#suppressMarkHighlight = true;
-              this.#getTts()?.setMark(marks[0]!.name);
+              const range = this.#getTts()?.setMark(marks[0]!.name);
               this.#suppressMarkHighlight = false;
+              if (range) this.#lastSetMark = { name: marks[0]!.name, range };
               const last = this.#lastSetMark;
               setTimeout(() => {
                 if (!signal.aborted && this.#lastSetMark === last && !this.#skipping) start();

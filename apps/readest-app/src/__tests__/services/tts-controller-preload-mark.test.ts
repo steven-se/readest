@@ -498,4 +498,26 @@ describe('while the voice service cannot be reached', () => {
     const shown = await readFrom(html, { 'One.': 'heard', 'Four.': 'heard', 'Five.': 'error' });
     expect([...new Set(shown)]).toEqual(['One.', 'Four.', 'Five.']);
   });
+
+  test('Next then goes to the next sentence, not the next paragraph', async () => {
+    const { controller, tts } = await startOn(
+      '<p>One. Two.</p><p>Three. Four. Five.</p><p>Six.</p>',
+    );
+    let asked = 0;
+    vi.mocked(controller.ttsClient.speak).mockImplementation(
+      async function* (_ssml, signal, preload) {
+        if (preload) return;
+        asked++;
+        yield { code: 'end', mark: '0', skipped: true };
+        if (asked === 2) await new Promise((resolve) => signal.addEventListener('abort', resolve));
+        yield { code: 'end' };
+      },
+    );
+    void controller.speak(tts.start()!);
+    await vi.waitFor(() => expect(asked).toBe(2));
+    await controller.preloadNextSSML();
+    await controller.forward(true);
+    expect(tts.getLastRange()?.toString().trim()).toBe('Four.');
+    await controller.stop();
+  });
 });
